@@ -463,7 +463,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       <ol class="bfsteps">
         <li>Open <a id="bfLink" target="_blank" rel="noopener noreferrer">their weekly rankings on Steam Hunters</a>.</li>
         <li><button class="btn small" id="bfCopy" type="button">Copy script</button> then paste it into that page's console (F12, Console tab) and press Enter. It reads every page of the table, about 1 second per page.</li>
-        <li>When it says <em>Done</em> the result is on your clipboard. Paste it below.</li>
+        <li>When it says <em>Done</em>, copy the JSON line printed after it (long lines have a <em>Copy</em> button) and paste it below.</li>
       </ol>
       <textarea id="bfText" spellcheck="false" aria-label="Weekly rankings exported from Steam Hunters" placeholder='{"id": "7656...", "weeks": [{"start": "2008-03-03", "points": 120, ...}]}'></textarea>
       <div class="row">
@@ -576,7 +576,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 // Open a user's weekly rankings page on Steam Hunters, for example
 //   https://steamhunters.com/profiles/76561198040673812/rankings?filter=main&type=weekly
 // then paste this whole script into the browser console (F12 -> Console) and press Enter.
-// It walks every page of the weekly table, then stores the result in `weekly_data` and copies it to the clipboard.
+// It walks every page of the weekly table, then stores the result in `weekly_data` and prints it to the console as JSON.
 //
 // Each page embeds its rows as JSON (sh.model.listData.pagedList), so the script fetches the pages
 // from the same site (your Cloudflare clearance applies) and reads that JSON rather than the table.
@@ -654,11 +654,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     exported: new Date().toISOString(),
     weeks: weeks
   };
-  var text = JSON.stringify(window.weekly_data);
-  var copied = false;
-  try { if (typeof copy === 'function') { copy(text); copied = true; } } catch (e) {}
   console.log('Done: ' + weeks.length + ' weeks (' + (weeks[0] ? weeks[0].start : '-') + ' to ' + (weeks.length ? weeks[weeks.length - 1].start : '-') + '). ' +
-    (copied ? 'Copied to clipboard.' : 'Type  copy(JSON.stringify(weekly_data))  to copy it.'));
+    'Copy the JSON on the next line and paste it into SH Graphs.');
+  console.log(JSON.stringify(window.weekly_data));
 })();
 </script>
 <script>
