@@ -214,7 +214,10 @@ th, td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--gri
 th { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 tr:last-child td { border-bottom: 0; }
 td.id { font-variant-numeric: tabular-nums; color: var(--ink2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-td.act { text-align: right; width: 1%; }
+td.act { text-align: right; width: 1%; white-space: nowrap; }
+.bfsteps { margin: 0; padding-left: 20px; font-size: 13px; color: var(--ink2); display: flex; flex-direction: column; gap: 6px; }
+.bfsteps a { color: var(--accent); }
+.box p.err { color: var(--err); }
 .tdempty { padding: 24px; text-align: center; color: var(--ink2); }
 
 /* EHP page */
@@ -316,6 +319,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
             <input type="checkbox" id="pointsToggle">
             <span class="track" aria-hidden="true"></span>
             <span>Show data point markers</span>
+          </label>
+          <label class="switch" title="Dashed lines before 2024, estimated from weekly leaderboards. Add them from the Users page.">
+            <input type="checkbox" id="backfillToggle">
+            <span class="track" aria-hidden="true"></span>
+            <span>Show backfilled history</span>
           </label>
           <label class="switch" title="Off: compare everyone with whoever is in the lead now, across the whole graph. On: compare with whoever was in the lead at each point in time.">
             <input type="checkbox" id="deltaTimeToggle">
@@ -449,6 +457,22 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       </div>
     </div>
 
+    <div class="box" id="bfBox" hidden>
+      <p><strong id="bfTitle"></strong></p>
+      <p id="bfStatus"></p>
+      <ol class="bfsteps">
+        <li>Open <a id="bfLink" target="_blank" rel="noopener noreferrer">their weekly rankings on Steam Hunters</a>.</li>
+        <li><button class="btn small" id="bfCopy" type="button">Copy script</button> then paste it into that page's console (F12, Console tab) and press Enter. It reads every page of the table, about 1 second per page.</li>
+        <li>When it says <em>Done</em> the result is on your clipboard. Paste it below.</li>
+      </ol>
+      <textarea id="bfText" spellcheck="false" aria-label="Weekly rankings exported from Steam Hunters" placeholder='{"id": "7656...", "weeks": [{"start": "2008-03-03", "points": 120, ...}]}'></textarea>
+      <div class="row">
+        <button class="btn primary" id="bfGo" type="button">Save backfill</button>
+        <button class="btn danger" id="bfRemove" type="button" hidden>Remove saved backfill</button>
+        <button class="btn" id="bfClose" type="button">Close</button>
+      </div>
+    </div>
+
     <div class="tablewrap">
       <table>
         <thead><tr><th>Name</th><th>Steam ID</th><th></th></tr></thead>
@@ -545,6 +569,98 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   <div class="status" id="status" role="status" aria-live="polite"></div>
 </div>
 
+<!-- Copied by the "Backfill historical data" box on the Users page and run in the console of a Steam Hunters rankings page. -->
+<script type="text/plain" id="weeklyScript">
+// Steam Hunters weekly rankings exporter.
+//
+// Open a user's weekly rankings page on Steam Hunters, for example
+//   https://steamhunters.com/profiles/76561198040673812/rankings?filter=main&type=weekly
+// then paste this whole script into the browser console (F12 -> Console) and press Enter.
+// It walks every page of the weekly table, then stores the result in `weekly_data` and copies it to the clipboard.
+//
+// Each page embeds its rows as JSON (sh.model.listData.pagedList), so the script fetches the pages
+// from the same site (your Cloudflare clearance applies) and reads that JSON rather than the table.
+(async function () {
+  var DELAY_MS = 1000;            // pause between page requests, to go easy on the site
+
+  if (!/\/rankings$/.test(location.pathname)) {
+    console.error('Open a user\'s rankings page on steamhunters.com first (…/rankings?filter=main&type=weekly).');
+    return;
+  }
+  var base = location.origin + location.pathname + '?filter=main&type=weekly&sort=leaderboard';
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+
+  // Pulls the `model: {...}` object literal out of a page's inline script and turns it into JSON.
+  function parseModel(html) {
+    var start = html.indexOf('model: {');
+    if (start < 0) throw new Error('No model found in page (Cloudflare challenge or layout change?)');
+    var i = html.indexOf('{', start), depth = 0, inStr = false, end = -1;
+    for (; i < html.length; i++) {
+      var c = html[i];
+      if (inStr) { if (c === '\\') i++; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) { end = i + 1; break; }
+    }
+    if (end < 0) throw new Error('Could not find the end of the model object');
+    var src = html.slice(html.indexOf('{', start), end).replace(/new Date\((-?\d+)\)/g, '$1');
+    return JSON.parse(src);
+  }
+
+  async function getPage(page) {         // the site always serves 25 rows a page (it ignores pageSize)
+    var url = base + '&page=' + page;
+    for (var attempt = 0; ; attempt++) {
+      var res = await fetch(url, { credentials: 'same-origin' });
+      if (res.ok) return parseModel(await res.text());
+      if (attempt >= 3 || (res.status !== 429 && res.status < 500)) throw new Error('Page ' + page + ' failed: HTTP ' + res.status);
+      var wait = 5000 * Math.pow(2, attempt);
+      console.warn('Page ' + page + ': HTTP ' + res.status + ', retrying in ' + wait / 1000 + 's');
+      await sleep(wait);
+    }
+  }
+
+  var first = await getPage(1);
+  var list = first.listData.pagedList;
+  var user = first.steamUser || {};
+  var perPage = list.items.length || 25;
+  var pages = Math.max(1, Math.ceil(list.totalCount / perPage));
+  console.log('Exporting ' + list.totalCount + ' weekly rankings for ' + (user.name || '?') + ' (' + pages + ' page' + (pages === 1 ? '' : 's') + ')');
+
+  var byStart = {};
+  function take(items) {
+    items.forEach(function (it) {
+      if (!it || !/\/week\//.test(it.url || '') || typeof it.startDate !== 'number') return;  // skips "Last 7 days"
+      byStart[it.startDate] = {
+        start: new Date(it.startDate).toISOString().slice(0, 10),   // Monday 00:00 UTC that opens the week
+        year: it.year, week: it.number,
+        points: it.points || 0,
+        steamPoints: it.steamPoints || 0,
+        achievements: it.achievementUnlockCount || 0,
+        completed: it.completedGameCount || 0
+      };
+    });
+  }
+  take(list.items);
+  for (var p = 2; p <= pages; p++) {
+    await sleep(DELAY_MS);
+    take((await getPage(p)).listData.pagedList.items);
+    console.log('Page ' + p + '/' + pages + ' done');
+  }
+
+  var weeks = Object.keys(byStart).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return byStart[k]; });
+  window.weekly_data = {
+    id: String(user.steamId || ''),
+    name: user.name || '',
+    exported: new Date().toISOString(),
+    weeks: weeks
+  };
+  var text = JSON.stringify(window.weekly_data);
+  var copied = false;
+  try { if (typeof copy === 'function') { copy(text); copied = true; } } catch (e) {}
+  console.log('Done: ' + weeks.length + ' weeks (' + (weeks[0] ? weeks[0].start : '-') + ' to ' + (weeks.length ? weeks[weeks.length - 1].start : '-') + '). ' +
+    (copied ? 'Copied to clipboard.' : 'Type  copy(JSON.stringify(weekly_data))  to copy it.'));
+})();
+</script>
 <script>
 (function () {
   'use strict';
@@ -642,6 +758,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   var selection = [];             // {id, ci, visible}
   var metricKey = 'validPoints';
   var showPoints = false;         // draw a circle at every data point on every line
+  var showBackfill = true;        // graph the history estimated from weekly leaderboards, where a user has some saved
   var graphRolling = false;       // Graphs view shows rolling averages (where the metric allows) instead of totals
   var rollDays = 7;               // rolling average window in days, shared by Graphs and EHP
   var rollPer = 'day';            // unit the rolling average is shown per, a key of ROLL_PER
@@ -672,7 +789,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     var u = [];
     users.forEach(function (name, id) { u.push({ id: id, name: name }); });
     u.sort(function (a, b) { return a.name.localeCompare(b.name); });
-    return { version: 1, users: u, presets: presets, selection: selection, metric: metricKey, zeroBase: zeroBase, deltaOn: deltaOn, deltaPerTime: deltaPerTime, showPoints: showPoints, countries: countries, ehpEffMean: ehpEffMean, ehpPageSize: ehpPageSize, graphRolling: graphRolling, rollDays: rollDays, rollPer: rollPer };
+    return { version: 1, users: u, presets: presets, selection: selection, metric: metricKey, zeroBase: zeroBase, deltaOn: deltaOn, deltaPerTime: deltaPerTime, showPoints: showPoints, showBackfill: showBackfill, countries: countries, ehpEffMean: ehpEffMean, ehpPageSize: ehpPageSize, graphRolling: graphRolling, rollDays: rollDays, rollPer: rollPer };
   }
   function applyStore(d) {
     users = new Map();
@@ -683,6 +800,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     }) : [];
     if (d.metric) metricKey = d.metric;
     showPoints = d.showPoints === true;
+    showBackfill = d.showBackfill !== false;
     deltaPerTime = d.deltaPerTime === true;
     ehpEffMean = d.ehpEffMean === true;
     graphRolling = d.graphRolling === true;
@@ -808,7 +926,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       }
     }
     var cur = data.get(id) || { req: 0 };
-    cur.status = 'ok'; cur.records = recs; cur.error = ''; cur.fetchedAt = Date.now();
+    cur.status = 'ok'; cur.apiRecords = recs; cur.records = withBackfill(id, recs); cur.error = ''; cur.fetchedAt = Date.now();
     data.set(id, cur);
     if (newMetric) renderTabs();
     view = null; zoomStack.length = 0;
@@ -939,13 +1057,19 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   function setSettingsPanel(open) {
     $('settingsPanel').hidden = !open;
     $('settingsBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) { $('pointsToggle').checked = showPoints; $('deltaTimeToggle').checked = deltaPerTime; $('effMeanToggle').checked = ehpEffMean; $('rollSel').value = String(rollDays); $('rollPerSel').value = rollPer; $('pageSizeSel').value = String(ehpPageSize); }
+    if (open) { $('pointsToggle').checked = showPoints; $('backfillToggle').checked = showBackfill;$('deltaTimeToggle').checked = deltaPerTime; $('effMeanToggle').checked = ehpEffMean; $('rollSel').value = String(rollDays); $('rollPerSel').value = rollPer; $('pageSizeSel').value = String(ehpPageSize); }
   }
   $('settingsBtn').addEventListener('click', function () { setSettingsPanel($('settingsPanel').hidden); });
   $('settingsPanel').addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { setSettingsPanel(false); $('settingsBtn').focus(); }
   });
   $('pointsToggle').addEventListener('change', function () { showPoints = this.checked; save(); draw(); });
+  $('backfillToggle').addEventListener('change', function () {
+    showBackfill = this.checked; save();
+    data.forEach(function (d, id) { if (d.apiRecords) d.records = withBackfill(id, d.apiRecords); });
+    view = null; zoomStack.length = 0; hover = null; hideTip();
+    renderLegend(); syncZoom(); draw();
+  });
   $('deltaTimeToggle').addEventListener('change', function () { deltaPerTime = this.checked; deltaPick = ''; hover = null; hideTip(); save(); draw(); });
   function rollChanged() {
     view = null; zoomStack.length = 0; hover = null; hideTip();
@@ -1074,7 +1198,10 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       var d = data.get(s.id);
       if (!d || !d.records.length) return;
       var pts = roll ? rollingSeries(m, d.records) : metricPoints(m, d.records);
-      if (pts.length) out.push({ sel: s, pts: pts, deduced: pts.every(function (p) { return p.rec._deduced === true; }) });
+      if (!pts.length) return;
+      var fr = Infinity;
+      for (var i = 0; i < pts.length; i++) if (!isEst(pts[i])) { fr = pts[i].x; break; }
+      out.push({ sel: s, pts: pts, deduced: pts.every(function (p) { return p.rec._deduced === true; }), firstReal: fr });
     });
     return out;
   }
@@ -1101,8 +1228,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   function rollingSeries(m, recs) {
     var c = rollCache.get(recs), key = [m.key, rollDays, rollPer].join('/');
     if (!c) rollCache.set(recs, c = {});
-    return c[key] || (c[key] = rollingPoints(metricPoints(m, recs), rollDays, rollPer).map(function (p) {
-      return { x: p.x, y: p.y, rec: p.src.rec, between: p.between };
+    if (c[key]) return c[key];
+    var pts = metricPoints(m, recs), span = rollDays * 864e5, firstReal = Infinity;
+    for (var i = 0; i < pts.length; i++) if (!pts[i].rec._backfill) { firstReal = pts[i].x; break; }
+    return (c[key] = rollingPoints(pts, rollDays, rollPer).map(function (p) {
+      return { x: p.x, y: p.y, rec: p.src.rec, between: p.between, est: p.x - span < firstReal };
     }));
   }
   function rollWindowName() { return rollDays === 365 ? '1-year' : rollDays === 91.25 ? '3-month' : rollDays + '-day'; }
@@ -1133,7 +1263,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   function refBaseline(ref, list) {
     var times = [];
     list.forEach(function (s) { s.pts.forEach(function (p) { if (p.x >= ref.pts[0].x) times.push(p.x); }); });
-    return uniqueSorted(times).map(function (x) { return { x: x, y: valueAt(ref.pts, x), lead: ref.sel.id, deduced: ref.deduced }; });
+    return uniqueSorted(times).map(function (x) { return { x: x, y: valueAt(ref.pts, x), lead: ref.sel.id, deduced: ref.deduced, est: x < ref.firstReal }; });
   }
   // Leader over time: the highest of all lines at each moment. Snapshot times alone would cut the
   // corner where the lead changes between them, so the crossing times are included too.
@@ -1159,7 +1289,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
         lines.push({ s: s, a: a, b: b });
       });
       var top = lines.reduce(function (m, l) { return l.a > m.a || (l.a === m.a && l.b > m.b) ? l : m; });
-      out.push({ x: t0, y: top.a, lead: top.s.sel.id, deduced: top.s.deduced });
+      out.push({ x: t0, y: top.a, lead: top.s.sel.id, deduced: top.s.deduced, est: t0 < top.s.firstReal });
       var f = 0;   // fraction of the way from t0 to t1
       for (;;) {
         var next = null, nf = 1;
@@ -1171,7 +1301,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
         });
         if (!next) break;
         top = next; f = nf;
-        out.push({ x: t0 + (t1 - t0) * f, y: top.a + (top.b - top.a) * f, lead: top.s.sel.id, deduced: top.s.deduced });
+        var tx = t0 + (t1 - t0) * f;
+        out.push({ x: tx, y: top.a + (top.b - top.a) * f, lead: top.s.sel.id, deduced: top.s.deduced, est: tx < top.s.firstReal });
       }
     });
     return out;
@@ -1190,7 +1321,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
         if (b.x < first || b.x > last) return;
         while (j + 1 < s.pts.length && s.pts[j + 1].x <= b.x) j++;
         var own = s.pts[j].x === b.x;
-        pts.push({ x: b.x, y: (own ? s.pts[j].y : valueAt(s.pts, b.x)) - b.y, rec: s.pts[j].rec, lead: b.lead, between: !own || !!s.pts[j].between });
+        pts.push({ x: b.x, y: (own ? s.pts[j].y : valueAt(s.pts, b.x)) - b.y, rec: s.pts[j].rec, lead: b.lead, between: !own || !!s.pts[j].between,
+          est: !!b.est || b.x < s.firstReal });
       });
       return { sel: s.sel, pts: pts, deduced: s.deduced || estimated };
     }).filter(function (s) { return s.pts.length; });
@@ -1396,10 +1528,21 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     series.forEach(function (s) {
       var c = seriesColor(s.sel.ci, dark);
-      ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath();
-      s.pts.forEach(function (p, i) { var X = fx(p.x), Y = fy(p.y); if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); });
-      if (s.deduced) ctx.setLineDash([8, 6]);   // deduced from current stats, not real history
-      ctx.stroke();
+      ctx.strokeStyle = c; ctx.lineWidth = 2;
+      // Dashed where the line is not real history: deduced from current stats, or backfilled from weekly leaderboards.
+      // Runs of the same kind go in one path so the dash pattern flows on unbroken.
+      var dashed = null;
+      s.pts.forEach(function (p, i) {
+        var X = fx(p.x), Y = fy(p.y);
+        if (i === 0) { ctx.beginPath(); ctx.moveTo(X, Y); return; }
+        var d = s.deduced || isEst(p) || isEst(s.pts[i - 1]);
+        if (dashed !== null && d !== dashed) {
+          ctx.setLineDash(dashed ? [8, 6] : []); ctx.stroke();
+          var q = s.pts[i - 1]; ctx.beginPath(); ctx.moveTo(fx(q.x), fy(q.y));
+        }
+        dashed = d; ctx.lineTo(X, Y);
+      });
+      if (dashed !== null) { ctx.setLineDash(dashed ? [8, 6] : []); ctx.stroke(); }
       ctx.setLineDash([]);
       // point markers: same rule for every line, controlled by Settings
       if (showPoints) {
@@ -1448,7 +1591,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     var pt = hover.s.pts[hover.i], px = fx(pt.x), py = fy(pt.y), m = metric();
     tip.querySelector('.sw').style.setProperty('--c', seriesColor(hover.s.sel.ci, isDark()));
     tip.querySelector('.tn').textContent = nameOf(hover.s.sel.id);
-    tip.querySelector('.td').textContent = fmtFull(pt.x) + (pt.rec._deduced ? ' (current stats, no history)' : '');
+    tip.querySelector('.td').textContent = (pt.rec._backfill && !pt.between && !deltaBaseKey && !rollActive() ? fmtDay(pt.x) : fmtFull(pt.x)) +
+      (pt.rec._deduced ? ' (current stats, no history)' : isEst(pt) ? ' (estimated from weekly leaderboards)' : '');
     tip.querySelector('.tv').textContent = !deltaBaseKey ? (rollActive() ? fmtRate(m, pt.y) : fmtValue(m, pt.y, pt.rec, true))
       : pt.lead !== hover.s.sel.id ? fmtDelta(m, pt.y, pt.rec) + ' vs ' + nameOf(pt.lead)
       : deltaOverTime ? 'In the lead' : 'Reference user';
@@ -1556,6 +1700,14 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       var a = document.createElement('td'); a.textContent = u.name;
       var b = document.createElement('td'); b.className = 'id'; b.textContent = u.id;
       var c = document.createElement('td'); c.className = 'act';
+      var bf = document.createElement('button'); bf.className = 'btn small'; bf.type = 'button';
+      var saved = backfill[u.id];
+      bf.textContent = 'Backfill historical data' + (saved ? ' \u2713' : '');
+      bf.title = saved ? 'Saved: ' + bfRange(saved) + '. Click to update or remove it.'
+        : 'Estimate history from before ' + fmtDay(Date.parse(API_MIN)) + ' using weekly leaderboards';
+      bf.style.marginRight = '6px';
+      bf.addEventListener('click', function () { bfOpen(u.id); });
+      c.appendChild(bf);
       var g = document.createElement('button'); g.className = 'btn small'; g.type = 'button';
       g.textContent = selected(u.id) ? 'On graph' : 'Add to graph';
       g.addEventListener('click', function () { toggleUser(u.id); renderUsers(); });
@@ -1610,6 +1762,163 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     }
     clearTimeout(clearArmed); clearArmed = 0; b.textContent = 'Delete all users';
     users = new Map(); save(); renderUsers(); renderLegend(); say('Deleted all saved users. Presets were kept.');
+  });
+
+  // ================= Backfill from weekly leaderboards =================
+  // Steam Hunters' statistics API starts in 2024, but its weekly leaderboards go back to 2008. Weekly gains pasted
+  // in (exported by the script in #weeklyScript) are saved per user. When graphing, the anchor is the first API
+  // update at or after the first Monday 00:00 UTC that follows the start of the API data: its values count as the
+  // totals at that Monday, and each earlier week's gains are subtracted one week at a time. Rough, so drawn dashed.
+  var backfill = {};                       // id -> {cut: anchor Monday (ms), saved: ms, weeks: [[startMs, points, steamPoints, achievements, completed], ...]}
+  var BF_LS_KEY = 'sh-graphs-backfill-v1';
+  var WEEK = 7 * 864e5;
+  var BF_KEYS = ['validPoints', 'validSteamPoints', 'validAchievementUnlockCount', 'validCompletedGameCount'];
+  var BF_FIELDS = ['points', 'steamPoints', 'achievements', 'completed'];   // the same, as the export script names them
+  var bfId = '', bfCtx = null, bfReq = 0;
+
+  function isEst(p) { return !!(p.est || (p.rec && p.rec._backfill)); }
+  function fmtDay(t) { return new Date(t).toLocaleDateString([], { timeZone: 'UTC', dateStyle: 'medium' }); }
+  function bfRange(b) {
+    var w = b.weeks;
+    return w.length.toLocaleString() + ' active weeks, ' + fmtDay(w[0][0]) + ' to ' + fmtDay(w[w.length - 1][0] + WEEK);
+  }
+  function firstMondayAfter(t) {           // the next Monday 00:00 UTC strictly after t
+    var day = Math.floor(t / 864e5), mon = (day - (day + 3) % 7) * 864e5;   // 1 Jan 1970 was a Thursday
+    return mon > t ? mon : mon + WEEK;
+  }
+  // The anchor: the first real update at or after the first week boundary that follows the start of the API data.
+  function bfAnchor(recs) {
+    var real = recs.filter(function (r) { return !r._deduced && !r._backfill; });
+    if (!real.length) return null;
+    var cut = firstMondayAfter(real[0]._t);
+    for (var i = 0; i < real.length; i++) if (real[i]._t >= cut) return { cut: cut, rec: real[i], first: real[0]._t };
+    return null;
+  }
+  function withBackfill(id, recs) {
+    var b = backfill[id];
+    if (!showBackfill || !b || !b.weeks.length) return recs;
+    var a = bfAnchor(recs);
+    if (!a) return recs;
+    var cur = BF_KEYS.map(function (k) { var v = a.rec[k]; return typeof v === 'number' && isFinite(v) ? v : null; });
+    var ws = b.weeks.filter(function (w) { return w[0] + WEEK <= a.cut; }).sort(function (x, y) { return y[0] - x[0]; });
+    var out = [], next = a.cut;            // next: time of the newer point just made (the anchor's Monday to begin with)
+    function point(t) {
+      if (t >= a.first) return;            // never in among the real data
+      var r = { _t: t, _backfill: true, timestamp: new Date(t).toISOString(), steamId: a.rec.steamId };
+      BF_KEYS.forEach(function (k, i) { if (cur[i] !== null) r[k] = Math.max(0, cur[i]); });   // weekly sums drift: keep totals >= 0
+      if (a.rec.countryCode) r.countryCode = a.rec.countryCode;
+      out.push(r);
+    }
+    ws.forEach(function (w) {
+      // Weeks without activity are missing from the leaderboards. The total held still, so the end of this week gets a point too.
+      if (w[0] + WEEK < next) point(w[0] + WEEK);
+      BF_KEYS.forEach(function (k, i) { if (cur[i] !== null) cur[i] -= w[i + 1]; });
+      point(w[0]);
+      next = w[0];
+    });
+    return out.reverse().concat(recs);
+  }
+  function bfRefresh(id) {
+    var d = data.get(id);
+    if (!d || !d.apiRecords) return;
+    d.records = withBackfill(id, d.apiRecords);
+    if (selected(id)) { view = null; zoomStack.length = 0; hover = null; hideTip(); renderLegend(); syncZoom(); draw(); }
+  }
+  function bfParseStore(d) {
+    var out = {};
+    if (!d || typeof d !== 'object') return out;
+    Object.keys(d).forEach(function (id) {
+      var b = d[id];
+      if (b && Array.isArray(b.weeks) && b.weeks.length) out[id] = { cut: +b.cut || 0, saved: +b.saved || 0, weeks: b.weeks };
+    });
+    return out;
+  }
+  function bfLoad() {
+    var fromLocal = function () { try { backfill = bfParseStore(JSON.parse(localStorage.getItem(BF_LS_KEY) || '{}')); } catch (e) { backfill = {}; } };
+    if (!SERVED) { fromLocal(); return Promise.resolve(); }
+    return fetch('backfill-store', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (d) { backfill = bfParseStore(d); }).catch(fromLocal);
+  }
+  function bfSave() {
+    var body = JSON.stringify(backfill);
+    try { localStorage.setItem(BF_LS_KEY, body); } catch (e) { /* too big or unavailable: the server copy is the real one */ }
+    if (!SERVED) return;
+    fetch('backfill-store', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body })
+      .then(function (r) { if (!r.ok) throw new Error(); })
+      .catch(function () { say('Could not save the backfill to the data file. Is server.py still running?', true); });
+  }
+  function bfStatus(text, isErr) { var e = $('bfStatus'); e.textContent = text; e.classList.toggle('err', !!isErr); }
+  function bfOpen(id) {
+    bfId = id; bfCtx = null;
+    var req = ++bfReq;
+    $('bfBox').hidden = false;
+    $('bfTitle').textContent = 'Backfill historical data for ' + nameOf(id);
+    $('bfLink').href = 'https://steamhunters.com/profiles/' + id + '/rankings?filter=main&type=weekly';
+    $('bfText').value = '';
+    $('bfRemove').hidden = !backfill[id];
+    $('bfGo').disabled = true;
+    bfStatus('Checking where ' + nameOf(id) + '\'s Steam Hunters history starts…');
+    $('bfBox').scrollIntoView({ block: 'nearest' });
+    fetch(apiUrl(id), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('Steam Hunters answered HTTP ' + r.status + '.');
+      return r.json();
+    }).then(function (arr) {
+      if (req !== bfReq) return;
+      var recs = [];
+      (Array.isArray(arr) ? arr : []).forEach(function (r) {
+        var t = r && Date.parse(r.timestamp);
+        if (!isFinite(t)) return;
+        var c = {}; for (var k in r) c[k] = r[k];
+        c._t = t; recs.push(c);
+      });
+      recs.sort(function (a, b) { return a._t - b._t; });
+      var a = bfAnchor(recs);
+      var have = backfill[id] ? ' Saved now: ' + bfRange(backfill[id]) + '.' : '';
+      if (!recs.length) { bfStatus(nameOf(id) + ' has no Steam Hunters history to count back from.' + have, true); return; }
+      if (!a) { bfStatus('There is no profile update since ' + fmtDay(firstMondayAfter(recs[0]._t)) + ' to count back from yet. Try again after their next update.' + have, true); return; }
+      bfCtx = { id: id, cut: a.cut };
+      $('bfGo').disabled = false;
+      bfStatus('History starts ' + fmtFull(a.first) + '. Weeks before ' + fmtDay(a.cut) + ' are counted back from the update on ' + fmtFull(a.rec._t) + '.' + have);
+    }).catch(function (e) {
+      if (req !== bfReq) return;
+      bfStatus((e && e.message && e.message !== 'Failed to fetch') ? e.message : 'Could not reach Steam Hunters.', true);
+    });
+  }
+  function bfClose() { $('bfBox').hidden = true; bfId = ''; bfCtx = null; bfReq++; }
+  // Reads what the export script copied: {id, name, weeks: [{start: 'YYYY-MM-DD', points, steamPoints, achievements, completed}]}.
+  function bfParse(text) {
+    var j = looseJSON(text);
+    var weeks = Array.isArray(j) ? j : j && j.weeks;
+    if (!Array.isArray(weeks)) throw new Error('Paste the whole result of the script, starting with {"id":');
+    if (j.id && String(j.id) !== bfId) throw new Error('That export is for ' + (j.name || j.id) + ', not ' + nameOf(bfId) + '.');
+    var out = [];
+    weeks.forEach(function (w) {
+      var t = w && Date.parse(String(w.start) + 'T00:00:00Z');
+      if (!isFinite(t) || new Date(t).getUTCDay() !== 1) return;     // weeks start on Mondays
+      out.push([t].concat(BF_FIELDS.map(function (f) { var v = +w[f]; return isFinite(v) ? v : 0; })));
+    });
+    return out;
+  }
+  $('bfCopy').addEventListener('click', function () { copyText($('weeklyScript').textContent.trim(), 'Script copied. Paste it into the console on the Steam Hunters page.'); });
+  $('bfClose').addEventListener('click', bfClose);
+  $('bfGo').addEventListener('click', function () {
+    if (!bfCtx || bfCtx.id !== bfId) return;
+    var weeks;
+    try { weeks = bfParse($('bfText').value); }
+    catch (e) { bfStatus(e instanceof SyntaxError ? 'That is not valid JSON. Paste the script\'s result exactly as it was copied.' : e.message, true); return; }
+    var used = weeks.filter(function (w) { return w[0] + WEEK <= bfCtx.cut; }).sort(function (a, b) { return a[0] - b[0]; });
+    if (!used.length) { bfStatus('None of the pasted weeks are from before ' + fmtDay(bfCtx.cut) + ', so there is nothing to backfill.', true); return; }
+    var id = bfId;
+    backfill[id] = { cut: bfCtx.cut, saved: Date.now(), weeks: used };
+    bfSave(); bfRefresh(id); renderUsers(); bfClose();
+    say('Saved the backfill for ' + nameOf(id) + ': ' + bfRange(backfill[id]) + '.');
+  });
+  $('bfRemove').addEventListener('click', function () {
+    var id = bfId;
+    if (!backfill[id]) return;
+    delete backfill[id];
+    bfSave(); bfRefresh(id); renderUsers(); bfClose();
+    say('Removed the saved backfill for ' + nameOf(id) + '.');
   });
 
   // ================= EHP (Effective Hours Played) =================
@@ -2686,7 +2995,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   // ================= Start =================
   $('offlineBanner').hidden = SERVED;
   renderTabs(); renderLegend(); syncZoom(); draw();
-  load().then(function () {
+  Promise.all([load(), bfLoad()]).then(function () {
     if (!MBYKEY[metricKey]) metricKey = 'validPoints';
     renderTabs(); renderLegend(); renderPresets();
     selection.forEach(function (s) { fetchUser(s.id); });

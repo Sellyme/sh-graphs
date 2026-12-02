@@ -30,6 +30,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = os.environ.get("SH_DATA_FILE") or os.path.join(HERE, "sh-graphs-data.json")
 # EHP data is large and rarely changes, so it lives in its own file next to the main one.
 EHP_STORE = os.environ.get("SH_EHP_FILE") or os.path.join(os.path.dirname(STORE), "sh-graphs-ehp.json")
+# Weekly leaderboard data pasted in from Steam Hunters, used to estimate history from before the API's range.
+BACKFILL_STORE = os.environ.get("SH_BACKFILL_FILE") or os.path.join(os.path.dirname(STORE), "sh-graphs-backfill.json")
+FILES = {"/store": STORE, "/ehp-store": EHP_STORE, "/backfill-store": BACKFILL_STORE}
 API = os.environ.get("SH_API_BASE") or "https://steamhunters.com/api/"
 PATH_OK = re.compile(r"^steam-users/\d{1,20}(/statistics|/licenses)?$")
 HOST = os.environ.get("SH_HOST", "127.0.0.1")
@@ -353,9 +356,9 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/healthz":
             return self._json(200, b'{"ok":true}')
 
-        if url.path in ("/store", "/ehp-store"):
+        if url.path in FILES:
             try:
-                with open(STORE if url.path == "/store" else EHP_STORE, "rb") as f:
+                with open(FILES[url.path], "rb") as f:
                     data = f.read()
             except FileNotFoundError:
                 data = b"{}"
@@ -373,9 +376,9 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._host_ok():
             return
         path = urlsplit(self.path).path
-        if path not in ("/store", "/ehp-store"):
+        if path not in FILES:
             return self.send_error(404)
-        target = STORE if path == "/store" else EHP_STORE
+        target = FILES[path]
         n = int(self.headers.get("Content-Length") or 0)
         if n > 50_000_000:
             return self._err(413, "Too large.")
@@ -414,6 +417,7 @@ def main():
     print("SH Graphs running at %s  (Ctrl+C to stop)" % url, flush=True)
     print("Data file: %s" % STORE, flush=True)
     print("EHP file:  %s" % EHP_STORE, flush=True)
+    print("Backfill:  %s" % BACKFILL_STORE, flush=True)
     hist_load()
     hist_seed()
     if AUTOSCAN:

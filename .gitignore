@@ -6,3 +6,5 @@ sh-graphs-ehp.json
 sh-graphs-ehp.json.tmp
 sh-graphs-ehp-history.jsonl
 stop_test_servers.ps1
+sh-graphs-backfill.json
+sh-graphs-backfill.json.tmp
