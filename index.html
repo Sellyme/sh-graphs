@@ -1785,9 +1785,14 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     return mon > t ? mon : mon + WEEK;
   }
   // The anchor: the first real update at or after the first week boundary that follows the start of the API data.
+  // A user with no history at all has only their current stats (deduced records, see fetchCurrent). Those are the
+  // anchor then: they include this week's gains so far, so they count as the totals at the end of the current week.
   function bfAnchor(recs) {
     var real = recs.filter(function (r) { return !r._deduced && !r._backfill; });
-    if (!real.length) return null;
+    if (!real.length) {
+      var now = recs.filter(function (r) { return r._deduced; }).pop();
+      return now ? { cut: firstMondayAfter(now._t), rec: now, first: now._t, current: true } : null;
+    }
     var cut = firstMondayAfter(real[0]._t);
     for (var i = 0; i < real.length; i++) if (real[i]._t >= cut) return { cut: cut, rec: real[i], first: real[0]._t };
     return null;
@@ -1814,7 +1819,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       point(w[0]);
       next = w[0];
     });
-    return out.reverse().concat(recs);
+    // Current stats only: the flat line from the start of the API range would contradict the backfill, so only "now" is kept.
+    return out.reverse().concat(a.current ? [a.rec] : recs);
   }
   function bfRefresh(id) {
     var d = data.get(id);
@@ -1861,22 +1867,21 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       if (!r.ok) throw new Error('Steam Hunters answered HTTP ' + r.status + '.');
       return r.json();
     }).then(function (arr) {
+      var hist = (Array.isArray(arr) ? arr : []).filter(function (r) { return r && isFinite(Date.parse(r.timestamp)); });
+      return hist.length ? hist : fetchCurrent(id);      // no history at all: their current stats, as the graph uses
+    }).then(function (arr) {
       if (req !== bfReq) return;
-      var recs = [];
-      (Array.isArray(arr) ? arr : []).forEach(function (r) {
-        var t = r && Date.parse(r.timestamp);
-        if (!isFinite(t)) return;
-        var c = {}; for (var k in r) c[k] = r[k];
-        c._t = t; recs.push(c);
-      });
+      var recs = arr.map(function (r) { var c = {}; for (var k in r) c[k] = r[k]; c._t = Date.parse(r.timestamp); return c; });
       recs.sort(function (a, b) { return a._t - b._t; });
       var a = bfAnchor(recs);
       var have = backfill[id] ? ' Saved now: ' + bfRange(backfill[id]) + '.' : '';
-      if (!recs.length) { bfStatus(nameOf(id) + ' has no Steam Hunters history to count back from.' + have, true); return; }
+      if (!recs.length) { bfStatus('Could not get any history or current stats for ' + nameOf(id) + ' to count back from.' + have, true); return; }
       if (!a) { bfStatus('There is no profile update since ' + fmtDay(firstMondayAfter(recs[0]._t)) + ' to count back from yet. Try again after their next update.' + have, true); return; }
       bfCtx = { id: id, cut: a.cut };
       $('bfGo').disabled = false;
-      bfStatus('History starts ' + fmtFull(a.first) + '. Weeks before ' + fmtDay(a.cut) + ' are counted back from the update on ' + fmtFull(a.rec._t) + '.' + have);
+      bfStatus(a.current
+        ? nameOf(id) + ' has no Steam Hunters history, so every week up to now is counted back from their current stats. Steam% points are not in the current stats, so they cannot be backfilled.' + have
+        : 'History starts ' + fmtFull(a.first) + '. Weeks before ' + fmtDay(a.cut) + ' are counted back from the update on ' + fmtFull(a.rec._t) + '.' + have);
     }).catch(function (e) {
       if (req !== bfReq) return;
       bfStatus((e && e.message && e.message !== 'Failed to fetch') ? e.message : 'Could not reach Steam Hunters.', true);
